@@ -1,0 +1,9 @@
+{
+  "id": "paseo-project-tree",
+  "media": ["assets/project-groups.png"],
+  "requirements": {
+    "paseo": ">=0.21.3"
+  },
+  "name": "Project groups",
+  "description": "Group related workspaces of a project, such as stacked PRs"
+}
