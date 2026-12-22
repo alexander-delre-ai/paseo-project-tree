@@ -1,5 +1,8 @@
 import { usePaseo, useWorkspace, type PluginSidebarViewProps, type WorkspaceRef } from "@getpaseo/plugin/client";
 import { copyText, useToast } from "@getpaseo/plugin/client/ui";
+import { useMutation } from "@tanstack/react-query";
+import { useState } from "react";
+import { Pressable, Text, TextInput, View } from "react-native";
 import { Menu, type MenuItem } from "./menu";
 import { STACK_KEY, stackOf } from "../shared/stacks";
 import type { useGroupPins } from "./pins";
@@ -73,17 +76,20 @@ export function WorkspaceContextMenu({
     {
       kind: "page",
       label: "Labels",
-      page: () =>
-        labels.length
-          ? labels.map(
-              (label): MenuItem => ({
-                kind: "check",
-                label,
-                checked: own.includes(label),
-                onPress: run("Label", () => handle.setLabel(label, { assigned: !own.includes(label) })),
-              }),
-            )
-          : [{ kind: "note", label: "No labels yet. Create labels in the default sidebar." }],
+      page: () => [
+        {
+          kind: "content",
+          content: <NewLabel reference={reference} theme={theme} close={close} />,
+        },
+        ...labels.map(
+          (label): MenuItem => ({
+            kind: "check",
+            label,
+            checked: own.includes(label),
+            onPress: run("Label", () => handle.setLabel(label, { assigned: !own.includes(label) })),
+          }),
+        ),
+      ],
     },
     {
       kind: "page",
@@ -117,4 +123,70 @@ export function WorkspaceContextMenu({
     { kind: "action", label: "Archive", icon: "Archive", danger: true, onPress: run("Archive", () => handle.archive()) },
   ];
   return <Menu theme={theme} root={() => items} />;
+}
+
+function NewLabel({
+  reference,
+  theme,
+  close,
+}: {
+  reference: WorkspaceRef;
+  theme: PluginSidebarViewProps["theme"];
+  close: () => void;
+}) {
+  const paseo = usePaseo();
+  const [name, setName] = useState("");
+  const add = useMutation({
+    mutationFn: (label: string) => paseo.workspaces.ref(reference).setLabel(label, { assigned: true }),
+  });
+  const label = name.trim();
+  const disabled = !label || add.isPending;
+  const submit = () => {
+    if (!disabled) add.mutate(label, { onSuccess: close });
+  };
+  const c = theme.colors;
+  const fontSize = theme.fontSize?.base ?? 14;
+  return (
+    <View style={{ padding: 8, gap: 4 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <TextInput
+          accessibilityLabel="New label"
+          placeholder="New label"
+          placeholderTextColor={c.foregroundMuted}
+          autoCapitalize="none"
+          autoCorrect={false}
+          value={name}
+          editable={!add.isPending}
+          onChangeText={setName}
+          onSubmitEditing={submit}
+          style={{
+            flex: 1,
+            minWidth: 0,
+            padding: 8,
+            borderWidth: 1,
+            borderRadius: 6,
+            borderColor: c.border,
+            color: c.foreground,
+            fontSize,
+          }}
+        />
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Add label"
+          disabled={disabled}
+          onPress={submit}
+          style={{ padding: 8, borderRadius: 6, backgroundColor: disabled ? c.surface2 : c.accent }}
+        >
+          <Text style={{ color: disabled ? c.foregroundMuted : c.accentForeground, fontSize }}>
+            {add.isPending ? "Adding…" : "Add"}
+          </Text>
+        </Pressable>
+      </View>
+      {add.error ? (
+        <Text accessibilityRole="alert" style={{ color: c.statusDanger, fontSize: theme.fontSize?.sm ?? 12 }}>
+          {add.error.message}
+        </Text>
+      ) : null}
+    </View>
+  );
 }

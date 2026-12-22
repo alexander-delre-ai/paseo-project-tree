@@ -17,6 +17,8 @@ The active workspace has a highlighted row. Click a pull request number to open 
 
 Right-click a workspace or press **⋯** to copy its path or branch, rename it, change labels or archive it. **Select** lets you archive several workspaces together. Archive uses Paseo’s workspace archive operation without an extra confirmation from the plugin.
 
+To create and assign a label, open **⋯ > Labels**, type a name and press **Add** or Enter. If the name already exists, Paseo assigns that label without changing its color.
+
 ## Data and permissions
 
 The plugin reads workspace and project information from Paseo. It checks the selected host’s workspace list every 30 seconds for pull request and check status. It stores group names in workspace metadata and saves group pins and order on the host. Filters, sorting and folded sections stay on the device.

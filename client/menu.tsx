@@ -9,7 +9,7 @@ export type MenuItem =
   | { kind: "check"; label: string; checked: boolean; onPress: () => void; hint?: string; swatch?: string }
   | { kind: "action"; label: string; icon: string; onPress: () => void; danger?: boolean }
   | { kind: "separator" }
-  | { kind: "note"; label: string };
+  | { kind: "content"; content: ReactNode };
 
 export function Menu({
   theme,
@@ -22,7 +22,6 @@ export function Menu({
   const [path, setPath] = useState<string[]>([]);
   const c = theme.colors;
   const base = theme.fontSize?.base ?? 14;
-  const sm = theme.fontSize?.sm ?? 12;
   let items = root();
   for (const title of path) {
     const next = items.find((item) => item.kind === "page" && item.label === title);
@@ -67,16 +66,11 @@ export function Menu({
           <Text style={[label, { fontWeight: "500" }]}>{title}</Text>
         </Pressable>
       ) : null}
-      <ScrollView style={{ flexGrow: 0 }}>
+      <ScrollView key={title} keyboardShouldPersistTaps="handled" style={{ flexGrow: 0 }}>
         {items.map((item, i): ReactNode => {
           if (item.kind === "separator")
             return <View key={i} style={{ height: 1, backgroundColor: c.border, marginVertical: 4 }} />;
-          if (item.kind === "note")
-            return (
-              <Text key={i} style={{ color: c.foregroundMuted, fontSize: sm, paddingHorizontal: 12, paddingVertical: 6 }}>
-                {item.label}
-              </Text>
-            );
+          if (item.kind === "content") return <View key={i}>{item.content}</View>;
           if (item.kind === "action")
             return (
               <Pressable key={i} accessibilityRole="button" accessibilityLabel={item.label} onPress={item.onPress} style={row}>

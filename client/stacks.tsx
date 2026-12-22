@@ -1,5 +1,6 @@
 import {
   openExternalUrl,
+  useHosts,
   usePaseo,
   useProject,
   useProjects,
@@ -10,16 +11,16 @@ import {
   type ProjectRef,
   type WorkspaceRef,
 } from "@getpaseo/plugin/client";
-import { Icon, ProjectIcon, useToast } from "@getpaseo/plugin/client/ui";
+import { copyText, Icon, ProjectIcon, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Platform, Pressable, ScrollView, Text, TextInput, View, type ViewStyle } from "react-native";
 import { DropTarget, Ghost, dragKey, useDrag, useDragHandle, type DragApi, type DragItem } from "./drag";
 import { displayMenu } from "./display-menu";
 import { Menu } from "./menu";
 import { useGroupPins } from "./pins";
 import { RunningRing, WaitingRing } from "./status-ring";
-import { dismissOnOutsidePress } from "./web";
+import { dismissOnOutsidePress, hasHoverPointer, showWorkspacePreview } from "./web";
 import { WorkspaceContextMenu } from "./workspace-menu";
 import { filterActive, labelFilterActive, matchesFilter } from "../shared/filter";
 import { checkState, prState, timeAgo, type CheckState, type PrState } from "../shared/meta";
@@ -43,6 +44,8 @@ interface Shared {
   drag: DragApi;
   dragging: string | null;
   hover: string | null;
+  pointerLayout: boolean;
+  menuOpen: boolean;
   prefs: Prefs;
   pins: ReturnType<typeof useGroupPins>;
   openMenu: (reference: WorkspaceRef, projectKey: string, event: unknown) => void;
@@ -64,11 +67,21 @@ function eventPoint(event: unknown): { x: number; y: number } | null {
   return typeof x === "number" && typeof y === "number" ? { x, y } : null;
 }
 
+const checkLabels = {
+  success: "passed",
+  failure: "failed",
+  pending: "running",
+  skipped: "skipped",
+  cancelled: "cancelled",
+} as const;
+type CheckLabel = (typeof checkLabels)[keyof typeof checkLabels];
+
 interface Pr {
   url: string;
   number: number | null;
   state: PrState;
   checks: CheckState | null;
+  checkCounts: Map<CheckLabel, number>;
 }
 
 interface Group {
@@ -208,6 +221,7 @@ export function Stacks(view: PluginSidebarViewProps) {
         projectKey,
         placement: {
           left: Math.max(4, Math.min(point.x - x, width - 264)),
+          maxHeight: Math.max(top, height - top) - 4,
           ...(top > height / 2 ? { bottom: height - top } : { top }),
         },
       });
@@ -253,6 +267,8 @@ export function Stacks(view: PluginSidebarViewProps) {
   const shared: Shared = {
     ...{ view, s, isCollapsed, toggle, editing, setEditing, prs },
     ...{ drag, dragging: active ? dragKey(active) : null, hover, prefs, pins },
+    pointerLayout: !view.layout.compact && hasHoverPointer(),
+    menuOpen: !!menu,
     ...{ openMenu, renaming, setRenaming, selected, toggleSelected },
   };
   const pinnedFolded = isCollapsed("section:pinned");
@@ -612,8 +628,13 @@ function WorkspaceRow({
   const paseo = usePaseo();
   const toast = useToast();
   const menuButton = useRef<View>(null);
+  const row = useRef<View>(null);
+  const preview = useRef<View>(null);
+  const [hovered, setHovered] = useState(false);
+  const [menuFocused, setMenuFocused] = useState(false);
   const ws = useWorkspace(reference, (item) => ({
     id: item.id,
+    directory: item.directory,
     project: item.project,
     projectKey: item.project?.key ?? "",
     projectName: item.projectDisplayName,
@@ -634,7 +655,17 @@ function WorkspaceRow({
     drag,
     ws ? { kind: "workspace", reference, projectKey: ws.projectKey, from: ws.stack, label: ws.title } : null,
   );
+  const canHover = shared.pointerLayout && !shared.menuOpen && !dragging && !selected &&
+    shared.renaming !== reference.key && editing !== reference.key && ws && !ws.archiving;
+  const showPreview = hovered && canHover;
+  useLayoutEffect(() => {
+    if (!hovered) return;
+    const close = () => setHovered(false);
+    if (!showPreview || !row.current || !preview.current) return close();
+    return showWorkspacePreview(row.current, preview.current, close);
+  }, [hovered, showPreview]);
   if (!ws) return null;
+  const showActions = !shared.pointerLayout || showPreview || menuFocused || dragging === reference.key;
   // Stock "Title" choices: the workspace title, or the branch name falling back to the name.
   const label = prefs.title === "branch" ? (ws.branch ?? ws.name) : ws.title;
   const active = view.active.workspace?.key === reference.key;
@@ -672,7 +703,16 @@ function WorkspaceRow({
     );
   return (
     <View style={dragging === reference.key || ws.archiving ? s.dragSource : null}>
-      <View style={[s.headingRow, active ? s.active : null]}>
+      <View
+        ref={row}
+        // Scrolling can fire pointer-enter on a new row under a stationary mouse.
+        onPointerMove={({ nativeEvent }) => {
+          if (!hovered && canHover && nativeEvent.pointerType === "mouse" && !nativeEvent.buttons) setHovered(true);
+        }}
+        onPointerLeave={() => setHovered(false)}
+        style={[s.headingRow, active ? s.active : null]}
+      >
+        {showPreview ? <View pointerEvents="none" style={[s.backdrop, s.hoverTint]} /> : null}
         {active ? <View pointerEvents="none" style={s.activeBar} /> : null}
         <View style={[s.wsRow, s.grow, depth === 2 ? s.indent2 : s.indent1]}>
           {/* Keep the row and PR as sibling controls so Enter activates only the focused one. */}
@@ -681,9 +721,11 @@ function WorkspaceRow({
             accessibilityLabel={`Open ${label}${ws.status ? `, ${ws.status}` : ""}`}
             aria-current={active ? "page" : undefined}
             accessibilityState={{ selected: selected ? selected.has(reference.key) : active }}
-            onPress={() =>
-              selected ? shared.toggleSelected(reference) : view.navigation.openWorkspace(reference)
-            }
+            onPress={() => {
+              setHovered(false);
+              if (selected) shared.toggleSelected(reference);
+              else view.navigation.openWorkspace(reference);
+            }}
             // Like the stock row: right-click on web, long-press on touch. A long-press handler on
             // web would make react-native-web swallow the click that ends a held press.
             onLongPress={Platform.OS === "web" ? undefined : openMenu}
@@ -695,7 +737,10 @@ function WorkspaceRow({
             } as object)}
             style={s.backdrop}
           />
-          <View pointerEvents={shared.renaming === reference.key ? "auto" : "none"} style={s.titleLine}>
+          <View
+            pointerEvents={shared.renaming === reference.key ? "auto" : "none"}
+            style={[s.titleLine, shared.pointerLayout && showActions ? { paddingRight: 76 } : null]}
+          >
             {selected ? (
               <View style={s.dotSlot}>
                 <Icon
@@ -731,12 +776,12 @@ function WorkspaceRow({
                 style={[s.input, s.grow, { marginHorizontal: 0, marginVertical: 0 }]}
               />
             ) : (
-              <Text numberOfLines={1} style={[s.label, s.grow, active ? s.activeTitle : null]}>
+              <Text numberOfLines={1} style={[s.label, s.grow, showPreview ? { opacity: 1 } : null, active ? s.activeTitle : null]}>
                 {label}
               </Text>
             )}
-            {ago ? <Text style={s.detail}>{ago}</Text> : null}
-            {diff ? (
+            {ago && !showPreview ? <Text style={s.detail}>{ago}</Text> : null}
+            {diff && !showPreview ? (
               <Text style={s.detail}>
                 <Text style={{ color: c.statusSuccess }}>+{diff.additions}</Text>{" "}
                 <Text style={{ color: c.statusDanger }}>-{diff.deletions}</Text>
@@ -770,22 +815,47 @@ function WorkspaceRow({
           ) : null}
         </View>
         <View
-          {...grip}
-          accessibilityLabel={`Drag ${label} into a group`}
-          accessibilityHint="Or use the more button to choose a group"
-          style={s.action}
+          pointerEvents={showActions ? "auto" : "none"}
+          style={[s.headingRow, shared.pointerLayout ? s.hoverActions : null, !showActions ? { opacity: 0 } : null]}
         >
-          <Icon name="GripVertical" size={14} color={s.detail.color} />
+          <View
+            {...grip}
+            accessibilityLabel={`Drag ${label} into a group`}
+            accessibilityHint="Or use the more button to choose a group"
+            style={s.action}
+          >
+            <Icon name="GripVertical" size={14} color={s.detail.color} />
+          </View>
+          {showPreview ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Archive ${label}`}
+              onPress={() => {
+                setHovered(false);
+                paseo.workspaces.ref(reference).archive().catch((error: Error) => toast.error(`Archive failed: ${error.message}`));
+              }}
+              style={s.action}
+            >
+              <Icon name="Archive" size={14} color={s.detail.color} />
+            </Pressable>
+          ) : null}
+          <Pressable
+            accessibilityRole="button"
+            ref={menuButton}
+            accessibilityLabel={`Workspace actions for ${label}`}
+            onFocus={() => setMenuFocused(true)}
+            onBlur={() => setMenuFocused(false)}
+            onPress={openButtonMenu}
+            style={s.action}
+          >
+            <Icon name="EllipsisVertical" size={14} color={s.detail.color} />
+          </Pressable>
         </View>
-        <Pressable
-          accessibilityRole="button"
-          ref={menuButton}
-          accessibilityLabel={`Workspace actions for ${label}`}
-          onPress={openButtonMenu}
-          style={s.action}
-        >
-          <Icon name="Ellipsis" size={14} color={s.detail.color} />
-        </Pressable>
+        {showPreview ? (
+          <View ref={preview} style={s.preview} accessibilityLabel={`Details for ${ws.title}`}>
+            <WorkspaceDetails ws={ws} hostId={reference.hostId} pr={pr} s={s} view={view} />
+          </View>
+        ) : null}
       </View>
       {editing === reference.key ? (
         <NewGroupInput reference={reference} close={() => setEditing(null)} s={s} />
@@ -838,6 +908,70 @@ function NewGroupInput({
   );
 }
 
+function WorkspaceDetails({ ws, hostId, pr, s, view }: {
+  ws: { title: string; branch: string | null; directory: string; additions: number | null; deletions: number | null };
+  hostId: string;
+  pr?: Pr;
+  s: Styles;
+  view: PluginSidebarViewProps;
+}) {
+  const host = useHosts().find((item) => item.serverId === hostId);
+  const toast = useToast();
+  const c = view.theme.colors;
+  const folder = ws.directory.split(/[\\/]/).filter(Boolean).at(-1) ?? ws.directory;
+  const copyRow = (icon: string, label: string, value: string, text = value) => (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      onPress={() => void copyText(value).then(() => toast.show("Copied"), () => toast.error(`${label} failed`))}
+      style={s.previewRow}
+    >
+      <Icon name={icon} size={12} color={c.foregroundMuted} />
+      <Text style={[s.detail, s.shrink]} numberOfLines={1}>{text}</Text>
+    </Pressable>
+  );
+  return (
+    <>
+      <Text style={s.previewTitle}>{ws.title}</Text>
+      {pr?.number != null ? <PullRequest pr={pr} s={s} view={view} /> : null}
+      {ws.additions !== null ? (
+        <View style={s.previewRow}>
+          <Icon name="FileDiff" size={12} color={c.foregroundMuted} />
+          <Text style={[s.detail, { color: c.statusSuccess }]}>+{ws.additions}</Text>
+          <Text style={[s.detail, { color: c.statusDanger }]}>-{ws.deletions}</Text>
+        </View>
+      ) : null}
+      <View style={s.previewRow}>
+        <Icon name="Server" size={12} color={c.foregroundMuted} />
+        <Text style={[s.detail, s.shrink]} numberOfLines={1}>{host?.label.trim() || hostId}</Text>
+      </View>
+      {ws.branch ? copyRow("GitBranch", "Copy branch name", ws.branch) : null}
+      {ws.directory ? copyRow("Folder", "Copy path", ws.directory, folder) : null}
+      {pr?.checks ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Open checks${pr.number == null ? "" : ` for pull request ${pr.number}`}`}
+          accessibilityHint={Array.from(pr.checkCounts, ([state, count]) => `${count} ${state}`).join(", ") || pr.checks}
+          onPress={() => openPr(pr, toast, true)}
+          style={[s.previewRow, s.previewChecks]}
+        >
+          <Icon name="ListChecks" size={12} color={c.foregroundMuted} />
+          <Text style={[s.detail, s.grow]}>Checks</Text>
+          {pr.checkCounts.size ? Array.from(pr.checkCounts, ([status, count]) => (
+            <Checks key={status} state={status} count={count} s={s} view={view} />
+          )) : <Checks state={pr.checks} s={s} view={view} />}
+        </Pressable>
+      ) : null}
+    </>
+  );
+}
+
+function openPr(pr: Pr, toast: ReturnType<typeof useToast>, checks = false) {
+  if (!/^https?:\/\//i.test(pr.url)) return toast.error("Invalid pull request URL");
+  const url = checks ? pr.url.replace(/(\/pull\/\d+)\/?(?=[?#]|$)/, "$1/checks") : pr.url;
+  void openExternalUrl(url).catch(() => toast.error(`Could not open pull request ${pr.number}`));
+}
+
 function PullRequest({ pr, s, view }: { pr: Pr; s: Styles; view: PluginSidebarViewProps }) {
   const c = view.theme.colors;
   const toast = useToast();
@@ -853,10 +987,7 @@ function PullRequest({ pr, s, view }: { pr: Pr; s: Styles; view: PluginSidebarVi
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={`Open pull request ${pr.number}${word}`}
-      onPress={() => {
-        if (!/^https?:\/\//i.test(pr.url)) return toast.error("Invalid pull request URL");
-        void openExternalUrl(pr.url).catch(() => toast.error(`Could not open pull request ${pr.number}`));
-      }}
+      onPress={() => openPr(pr, toast)}
       style={s.metaItem}
     >
       <Icon name={icon} size={12} color={color} />
@@ -871,25 +1002,28 @@ function PullRequest({ pr, s, view }: { pr: Pr; s: Styles; view: PluginSidebarVi
 function Checks({
   state,
   iconOnly,
+  count,
   s,
   view,
 }: {
-  state: CheckState;
-  iconOnly: boolean;
+  state: CheckLabel;
+  iconOnly?: boolean;
+  count?: number;
   s: Styles;
   view: PluginSidebarViewProps;
 }) {
   const c = view.theme.colors;
-  const [icon, color] =
-    state === "failed"
-      ? ["CircleX", c.statusDanger]
-      : state === "passed"
-        ? ["CircleCheck", c.statusSuccess]
-        : ["LoaderCircle", c.statusWarning];
+  const [icon, color] = {
+    failed: ["CircleX", c.statusDanger],
+    passed: ["CircleCheck", c.statusSuccess],
+    running: ["LoaderCircle", c.statusWarning],
+    skipped: ["CircleMinus", c.foregroundMuted],
+    cancelled: ["Ban", c.foregroundMuted],
+  }[state];
   return (
     <View pointerEvents="none" style={s.metaItem}>
       <Icon name={icon} size={12} color={color} />
-      {iconOnly ? null : <Text style={[s.detail, { color }]}>{state}</Text>}
+      {iconOnly ? null : <Text style={[s.detail, { color }]}>{count ?? state}</Text>}
     </View>
   );
 }
@@ -918,11 +1052,18 @@ function usePullRequests(): ReadonlyMap<string, Pr> {
         const page = await paseo.workspaces.list({ page: { limit: 200, cursor } });
         for (const ws of page.entries) {
           const pr = ws.githubRuntime?.pullRequest;
-          if (pr) map.set(ws.id, {
+          if (!pr) continue;
+          const checkCounts = new Map<CheckLabel, number>();
+          for (const { status } of pr.checks ?? []) {
+            const state = checkLabels[status];
+            checkCounts.set(state, (checkCounts.get(state) ?? 0) + 1);
+          }
+          map.set(ws.id, {
             url: pr.url,
             number: pr.number ?? null,
             state: prState(pr),
             checks: checkState(pr),
+            checkCounts,
           });
         }
         cursor = page.pageInfo.hasMore ? (page.pageInfo.nextCursor ?? undefined) : undefined;
@@ -965,6 +1106,27 @@ function makeStyles(theme: PluginSidebarViewProps["theme"], compact: boolean, ex
     },
     indent1: { paddingLeft: 20 },
     indent2: { paddingLeft: 32 },
+    hoverActions: { position: "absolute", right: 4, top: 4 + extra },
+    preview: {
+      position: "absolute",
+      width: 260,
+      backgroundColor: c.surface1,
+      borderColor: c.border,
+      borderWidth: 1,
+      borderRadius: 8,
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+      gap: 5,
+      shadowColor: c.foreground,
+      shadowOffset: { width: 0, height: 4 },
+      shadowOpacity: 0.15,
+      shadowRadius: 8,
+    },
+    previewTitle: { color: c.foreground, fontSize: base, lineHeight: 18, marginBottom: 2 },
+    previewRow: { flexDirection: "row", alignItems: "center", gap: 6 },
+    previewChecks: { marginHorizontal: -12, paddingHorizontal: 12, borderTopWidth: 1, borderColor: c.border, paddingTop: 6 },
+    // The sidebar itself can be surface2, so tint the background without dimming the row content.
+    hoverTint: { backgroundColor: c.foreground, opacity: 0.08, borderRadius: 8 },
     active: { backgroundColor: c.surface2, borderRadius: 6 },
     activeBar: {
       position: "absolute",
